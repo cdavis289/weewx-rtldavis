@@ -27,6 +27,19 @@
 # This version of rtldavis.py works best with version 0.13 of main.go or higher.
 # For EU frequencies the freqError values are stored in the database in 
 # time slots of two days per transmitter (when activated).
+#
+#
+# 19-05-2026 Local hardware name override
+#This fork keeps the WeeWX driver/config section named `Rtldavis`, but allows the hardware name reported to WeeWX to be configured from `weewx.conf`.
+#
+#Example:
+#
+#[Station]
+#    station_type = Rtldavis
+#
+#[Rtldavis]
+#    hardware_name = Vantage Pro2
+#    driver = user.rtldavis
 
 """
 Collect data from rtldavis  
@@ -748,6 +761,9 @@ class RtldavisDriver(weewx.drivers.AbstractDevice, weewx.engine.StdService):
             weewx.engine.StdService.__init__(self, engine, config_dict)
         stn_dict = config_dict.get(DRIVER_NAME, {})
 
+        self._hardware_name = stn_dict.get('hardware_name', 'Rtldavis')
+        
+
         global DEBUG_PARSE
         DEBUG_PARSE = int(stn_dict.get('debug_parse', DEBUG_PARSE))
         global DEBUG_RAIN
@@ -973,7 +989,7 @@ class RtldavisDriver(weewx.drivers.AbstractDevice, weewx.engine.StdService):
 
     @property
     def hardware_name(self):
-        return 'Rtldavis'
+        return self._hardware_name
 
     def genLoopPackets(self):
         packet = dict()
@@ -1337,7 +1353,7 @@ class RtldavisDriver(weewx.drivers.AbstractDevice, weewx.engine.StdService):
 
         else:
             logerr("unknown station with channel: %s, raw message: %s" %
-                   (data['channel'], raw))
+                (data.get('channel'), pkt))
         return data
 
     @staticmethod
