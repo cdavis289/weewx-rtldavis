@@ -87,15 +87,14 @@ from __future__ import with_statement
 
 from subprocess import check_output
 import signal
-from calendar import timegm
-import fnmatch
 import os
 import re
 import subprocess
+import struct
 import math
-import string
 import threading
 import time
+import sys
 
 # Python 2/3 compatiblity
 try:
@@ -523,8 +522,8 @@ class Packet:
 
 
 class DATAPacket(Packet):
-    IDENTIFIER = re.compile("^\d\d:\d\d:\d\d.[\d]{6} [0-9A-F][0-7][0-9A-F]{14}")
-    PATTERN = re.compile('([0-9A-F]{2})([0-9A-F]{2})([0-9A-F]{2})([0-9A-F]{2})([0-9A-F]{2})([0-9A-F]{2})([0-9A-F]{2})([0-9A-F]{2}) ([\d]+) ([\d]+) ([\d]+) ([\d]+)')
+    IDENTIFIER = re.compile(r"^\d\d:\d\d:\d\d.\d{6} [0-9A-F][0-7][0-9A-F]{14}")
+    PATTERN = re.compile(r'([0-9A-F]{2})([0-9A-F]{2})([0-9A-F]{2})([0-9A-F]{2})([0-9A-F]{2})([0-9A-F]{2})([0-9A-F]{2})([0-9A-F]{2}) (\d+) (\d+) (\d+) (\d+)')
 
     @staticmethod
     def parse_text(self, payload, lines):
@@ -553,8 +552,8 @@ class DATAPacket(Packet):
 class CHANNELPacket(Packet):
     IDENTIFIER = re.compile("ChannelIdx:")
     # chan: 13:44:13.116046 Hop: {ChannelIdx:3 ChannelFreq:868437250 FreqError:431 Transmitter:1}
-    PATTERNv13 = re.compile('ChannelIdx:([\d]+) ChannelFreq:([\d]+) FreqError:([\d-]+) Transmitter:([\d]+)')
-    PATTERNv12 = re.compile('ChannelIdx:([\d]+) ChannelFreq:([\d]+) FreqError:([\d-]+)')
+    PATTERNv13 = re.compile(r'ChannelIdx:(\d+) ChannelFreq:(\d+) FreqError:([\d-]+) Transmitter:(\d+)')
+    PATTERNv12 = re.compile(r'ChannelIdx:(\d+) ChannelFreq:(\d+) FreqError:([\d-]+)')
 
     @staticmethod
     def parse_text(self, payload, lines):
@@ -1053,56 +1052,58 @@ class RtldavisDriver(weewx.drivers.AbstractDevice, weewx.engine.StdService):
                 data['bat_th_1'] = battery_low
             else:
                 data['bat_th_2'] = battery_low
-            # Each data packet of iss or anemometer contains wind info,
-            # but it is only valid when received from the channel with
-            # the anemometer connected
-            # message examples:
-            # 51 06 B2 FF 73 00 76 61
-            # E0 00 00 4E 05 00 72 61 (no sensor)
-            wind_speed_raw = pkt[1]
-            wind_dir_raw = pkt[2]
-            if not(wind_speed_raw == 0 and wind_dir_raw == 0):
-                """ The elder Vantage Pro and Pro2 stations measured
-                the wind direction with a potentiometer. This type has
-                a fairly big dead band around the North. The Vantage
-                Vue station uses a hall effect device to measure the
-                wind direction. This type has a much smaller dead band,
-                so there are two different formulas for calculating
-                the wind direction. To be able to select the right
-                formula the Vantage type must be known.
-                For now we use the traditional 'pro' formula for all
-                wind directions.
-                """
-                dbg_parse(2, "wind_speed_raw=%03x wind_dir_raw=0x%03x" %
-                          (wind_speed_raw, wind_dir_raw))
-
-                # Vantage Pro and Pro2
-                if wind_dir_raw == 0:
-                    wind_dir_pro = 5.0
-                elif wind_dir_raw == 255:
-                    wind_dir_pro = 355.0
-                else:
-                    wind_dir_pro = 9.0 + (wind_dir_raw - 1) * 342.0 / 253.0
-
-                    # Vantage Vue
-                    wind_dir_vue = wind_dir_raw * 1.40625 + 0.3
-
-                    # wind error correction is by raw byte values
-                    wind_speed_ec = round(calc_wind_speed_ec(wind_speed_raw, wind_dir_raw))
-
-                    data['wind_speed_ec'] = wind_speed_ec
-                    data['wind_speed_raw'] = wind_speed_raw
-                    data['wind_dir'] = wind_dir_pro
-                    data['wind_speed'] = wind_speed_ec * MPH_TO_MPS
-                    dbg_parse(2, "WS=%s WD=%s WS_raw=%s WS_ec=%s WD_raw=%s WD_pro=%s WD_vue=%s" %
-                              (data['wind_speed'], data['wind_dir'],
-                               wind_speed_raw, wind_speed_ec,
-                               wind_dir_raw if wind_dir_raw <= 180 else 360 - wind_dir_raw,
-                               wind_dir_pro, wind_dir_vue))
-
             # data from both iss sensors and extra sensors on
             # Anemometer Transport Kit
             message_type = (pkt[0] >> 4 & 0xF)
+
+            # Each data packet of iss or anemometer contains wind info,
+            # but it is only valid when received from the channel with
+            # the anemometer connected and from packet types that define wind.
+            # This avoids false wind readings from undefined packets.
+            # message examples:
+            # 51 06 B2 FF 73 00 76 61
+            # E0 00 00 4E 05 00 72 61 (no sensor)
+            if message_type in [2, 4, 5, 6, 7, 8, 9, 0xA, 0xE]:
+                wind_speed_raw = pkt[1]
+                wind_dir_raw = pkt[2]
+                if not(wind_speed_raw == 0 and wind_dir_raw == 0):
+                    """ The elder Vantage Pro and Pro2 stations measured
+                    the wind direction with a potentiometer. This type has
+                    a fairly big dead band around the North. The Vantage
+                    Vue station uses a hall effect device to measure the
+                    wind direction. This type has a much smaller dead band,
+                    so there are two different formulas for calculating
+                    the wind direction. To be able to select the right
+                    formula the Vantage type must be known.
+                    For now we use the traditional 'pro' formula for all
+                    wind directions.
+                    """
+                    dbg_parse(2, "wind_speed_raw=%03x wind_dir_raw=0x%03x" %
+                              (wind_speed_raw, wind_dir_raw))
+
+                    # Vantage Pro and Pro2
+                    if wind_dir_raw == 0:
+                        wind_dir_pro = 5.0
+                    elif wind_dir_raw == 255:
+                        wind_dir_pro = 355.0
+                    else:
+                        wind_dir_pro = 9.0 + (wind_dir_raw - 1) * 342.0 / 253.0
+
+                        # Vantage Vue
+                        wind_dir_vue = wind_dir_raw * 1.40625 + 0.3
+
+                        # wind error correction is by raw byte values
+                        wind_speed_ec = round(calc_wind_speed_ec(wind_speed_raw, wind_dir_raw))
+
+                        data['wind_speed_ec'] = wind_speed_ec
+                        data['wind_speed_raw'] = wind_speed_raw
+                        data['wind_dir'] = wind_dir_pro
+                        data['wind_speed'] = wind_speed_ec * MPH_TO_MPS
+                        dbg_parse(2, "WS=%s WD=%s WS_raw=%s WS_ec=%s WD_raw=%s WD_pro=%s WD_vue=%s" %
+                                  (data['wind_speed'], data['wind_dir'],
+                                   wind_speed_raw, wind_speed_ec,
+                                   wind_dir_raw if wind_dir_raw <= 180 else 360 - wind_dir_raw,
+                                   wind_dir_pro, wind_dir_vue))
             if message_type == 2:
                 # supercap voltage (Vue only) max: 0x3FF (1023)
                 # message example:
@@ -1203,11 +1204,24 @@ class RtldavisDriver(weewx.drivers.AbstractDevice, weewx.engine.StdService):
                 temp_raw = (pkt[3] << 4) + (pkt[4] >> 4)  # 12-bits temp value
                 if temp_raw != 0xFFC:
                     if pkt[4] & 0x8:
-                        # digital temp sensor
-                        temp_f = temp_raw / 10.0
+                        # Digital temp sensor. Use the signed 16-bit value so
+                        # below-zero Fahrenheit readings decode correctly.
+                        temp_raw_debug = temp_raw
+                        if sys.version_info[0] == 2:
+                            temp_raw_signed = struct.unpack('>h', pkt[3:5])[0]
+                        else:
+                            temp_raw_signed = int.from_bytes(
+                                bytearray([pkt[3], pkt[4]]),
+                                byteorder='big',
+                                signed=True,
+                            )
+
+                        # temp_raw above is a 12-bit value shifted right 4 bits.
+                        # The signed 16-bit value needs the same scale correction.
+                        temp_f = (temp_raw_signed / 16.0) / 10.0
                         temp_c = weewx.wxformulas.FtoC(temp_f) # C
-                        dbg_parse(2, "digital temp_raw=0x%03x temp_f=%s temp_c=%s"
-                                  % (temp_raw, temp_f, temp_c))
+                        dbg_parse(2, "digital temp_raw=0x%03x temp_signed=%s temp_f=%s temp_c=%s"
+                                  % (temp_raw_debug, temp_raw_signed, temp_f, temp_c))
                     else:
                         # analog sensor (thermistor)
                         temp_raw /= 4  # 10-bits temp value
