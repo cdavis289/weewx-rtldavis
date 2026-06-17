@@ -1024,7 +1024,9 @@ class RtldavisDriver(weewx.drivers.AbstractDevice, weewx.engine.StdService):
                     elif lines:
                         loginf("missed (unparsed): %s" % lines)
         else:
-            logerr("err: %s" % self._mgr.get_stderr())
+            for err_lines in self._mgr.get_stderr():
+                if err_lines:
+                    logerr("err: %s" % err_lines)
             raise weewx.WeeWxIOError("rtldavis process is not running")
 
     def parse_readings(self, pkt):
